@@ -1,0 +1,2685 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>ATOMIC | Final project write-up</title><style>body{margin:0;background:#181b19;color:#e8e4d8;font:16px/1.75 system-ui,sans-serif}main{max-width:1000px;margin:auto;padding:40px 24px}a{color:#c5d7af}h1,h2,h3{line-height:1.25}h1{font:42px Georgia,serif}h2{margin-top:45px;padding-top:18px;border-top:1px solid #48533f}h3{color:#d9b17e}pre{overflow:auto;background:#111711;padding:18px}code{font-size:13px}table{border-collapse:collapse;display:block;overflow-x:auto;font-size:13px}td,th{padding:9px;border:1px solid #48533f;text-align:left}img{max-width:100%;height:auto}nav{display:flex;flex-wrap:wrap;gap:20px;margin-bottom:30px}summary{cursor:pointer}a:focus-visible{outline:2px solid #e79b56;outline-offset:5px}</style></head><body><main><nav><a href="../../../index.html">Back to The Workbench</a><a href="../atomic-source.zip">Download project source</a><a href="../atomic-summary.csv">Benchmark summary CSV</a></nav><h1>ATOMIC / Concurrent Containers</h1>
+<p>ECEN 5313 / Final project report</p>
+<h2>1. Scope</h2>
+<p>ATOMIC implements eight concurrent containers in C11 using POSIX threads. The four required containers are the SGL stack, SGL queue, Treiber stack and Michael–Scott queue. Both elimination stacks, both flat-combining containers and memory reclamation for all eight implementations address the three additional implementation options. The requested grading scope is 250 base points plus 75 extra-credit points; the final grade is determined by the instructor.</p>
+<h2>2. Architecture and synchronization</h2>
+<p>The common container interface separates creation, destruction, registration, insertion, removal and statistics from the concrete implementation. Each worker uses a zero-initialized thread context and a unique registered ID. Payloads are 64-bit values; status codes distinguish success, empty removal and errors. Destruction requires quiescence.</p>
+<table>
+<thead>
+<tr>
+<th>Container</th>
+<th>Design</th>
+<th>Linearization argument for successful operations</th>
+<th>Reclamation</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SGL stack</td>
+<td>Linked LIFO protected by one mutex</td>
+<td>Head update under mutex</td>
+<td>Immediate under exclusive access</td>
+</tr>
+<tr>
+<td>SGL queue</td>
+<td>Linked FIFO with head and tail under one mutex</td>
+<td>List update under mutex</td>
+<td>Immediate under exclusive access</td>
+</tr>
+<tr>
+<td>Treiber</td>
+<td>Atomic head, CAS retry</td>
+<td>Successful head CAS</td>
+<td>Hazard pointers</td>
+</tr>
+<tr>
+<td>Michael–Scott</td>
+<td>Dummy-node FIFO, atomic links and helping</td>
+<td>Enqueue link CAS; dequeue head CAS</td>
+<td>Hazard pointers</td>
+</tr>
+<tr>
+<td>Elimination SGL</td>
+<td>Mutex exchanger plus SGL fallback</td>
+<td>Complementary match or central update</td>
+<td>Exchange payloads by value; central immediate reclamation</td>
+</tr>
+<tr>
+<td>Elimination Treiber</td>
+<td>Generation-tagged atomic exchanger plus Treiber fallback</td>
+<td>Successful match CAS or central CAS</td>
+<td>Exchange payloads by value; central hazard pointers</td>
+</tr>
+<tr>
+<td>FC stack</td>
+<td>Published requests executed by exclusive combiner</td>
+<td>Sequential operation executed by combiner</td>
+<td>Immediate under combiner access</td>
+</tr>
+<tr>
+<td>FC queue</td>
+<td>Published requests, head/tail FIFO</td>
+<td>Sequential operation executed by combiner</td>
+<td>Immediate under combiner access</td>
+</tr>
+</tbody>
+</table>
+<p>These are algorithm-level linearization arguments, not a formal proof of every source path. Empty results require an observation consistent with an empty abstract container during the call. Tail helping in Michael–Scott is not itself an enqueue linearization point. Elimination matches a push with a pop, allowing adjacent abstract operations without changing the central stack. Single-worker configurations bypass elimination. Flat combining publishes requests and results using release/acquire synchronization; one combiner executes requests serially, scans records with rotation and uses four combining rounds by default. It is blocking and does not guarantee starvation freedom. Lock-free central algorithms rely on supported atomic operations and do not imply nonblocking allocation or deallocation.</p>
+<h2>3. Memory reclamation</h2>
+<p>Hazard pointers protect nodes before dereference and require revalidation of the shared address. Removed nodes are retired and reclaimed only when no relevant hazard protects them. Potentially stale shared addresses use <code>uintptr_t</code> on the target Linux/GCC platform. The Michael–Scott implementation protects newly published nodes as well. Inactive retirement lists may retain nodes until ID reuse or destruction; no unconditional global bound is claimed. Mutex and combiner implementations reclaim nodes under exclusive access. Concurrent destruction and cancellation during active operations are unsupported.</p>
+<h2>4. Correctness and memory safety evidence</h2>
+<h2>Comprehensive Sequential Validation</h2>
+<p>A unified sequential correctness test was implemented
+for all eight concurrent container implementations.</p>
+<p>The test compares each container against an independent
+array-based reference model.</p>
+<p>Stacks are validated against a sequential array stack.
+Queues are validated against a circular-array queue.</p>
+<p>Validation includes:</p>
+<ul>
+<li>Empty container behavior.</li>
+<li>Single-element transitions.</li>
+<li>FIFO and LIFO ordering.</li>
+<li>Duplicate payload values.</li>
+<li>64-bit boundary payload values.</li>
+<li>Deterministic randomized operation sequences.</li>
+<li>Balanced, insert-heavy, and remove-heavy workloads.</li>
+<li>Thread registration and ID reuse.</li>
+<li>Duplicate registration rejection.</li>
+<li>Invalid argument handling.</li>
+<li>Multiple container instance isolation.</li>
+<li>Nonempty and unused container destruction.</li>
+</ul>
+<p>Each container executes four randomized workloads
+containing 100,000 operations per workload.</p>
+<p>Across all eight containers, the randomized tests
+execute 3,200,000 operations, excluding final
+draining operations and deterministic tests.</p>
+<p>Fixed random seeds allow failing operation sequences
+to be reproduced.</p>
+<p>The reference model has a capacity of 4096 elements.
+Insertions are overridden by removals when the model
+reaches its capacity.</p>
+<p>All comprehensive sequential correctness tests passed.</p>
+<p>Sequential validation does not establish concurrent
+linearizability, starvation freedom, or complete
+memory reclamation safety.</p>
+<h2>Concurrent Stress Validation</h2>
+<p>A unified concurrent stress test was implemented
+for all eight concurrent container implementations.</p>
+<p>Each worker repeatedly inserts a unique value
+and removes one value from the shared container.</p>
+<p>Validation includes:</p>
+<ul>
+<li>Exact-once removal of inserted values.</li>
+<li>Duplicate value detection.</li>
+<li>Missing value detection.</li>
+<li>Returned-value bounds checking.</li>
+<li>Unexpected empty-response detection.</li>
+<li>Final empty-container verification.</li>
+<li>Thread registration and unregistration.</li>
+<li>Repeated container initialization and destruction.</li>
+</ul>
+<p>Tests were performed using thread counts of
+1, 2, 4, and 8.</p>
+<p>Each configuration was executed three times,
+with 10,000 insertion/removal pairs per worker.</p>
+<h3>Concurrent Stress Results</h3>
+<table>
+<thead>
+<tr>
+<th>Threads</th>
+<th>Repetitions</th>
+<th>Operations per Container</th>
+<th>All Eight Containers</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>3</td>
+<td>60000</td>
+<td>480000</td>
+</tr>
+<tr>
+<td>2</td>
+<td>3</td>
+<td>120000</td>
+<td>960000</td>
+</tr>
+<tr>
+<td>4</td>
+<td>3</td>
+<td>240000</td>
+<td>1920000</td>
+</tr>
+<tr>
+<td>8</td>
+<td>3</td>
+<td>480000</td>
+<td>3840000</td>
+</tr>
+<tr>
+<td>Total</td>
+<td></td>
+<td>900000</td>
+<td>7200000</td>
+</tr>
+</tbody>
+</table>
+<p>Across all eight containers, validation covered:</p>
+<ul>
+<li>32 thread-count/container configurations.</li>
+<li>96 stress executions.</li>
+<li>3,600,000 successful insertions.</li>
+<li>3,600,000 successful removals.</li>
+<li>7,200,000 successful container operations.</li>
+</ul>
+<p>All concurrent stress tests passed.</p>
+<p>The operation counts exclude final empty-container
+verification calls and registration operations.</p>
+<p>These tests validate exact-once behavior under
+repeated mixed concurrent workloads.</p>
+<p>They do not independently establish FIFO or LIFO
+ordering under every possible interleaving.</p>
+<h2>Linearizability Validation</h2>
+<p>A bounded exhaustive backtracking checker was
+implemented to validate recorded concurrent
+operation histories.</p>
+<p>Each recorded operation contains:</p>
+<ul>
+<li>Thread identifier.</li>
+<li>Operation type.</li>
+<li>Input argument.</li>
+<li>Returned payload.</li>
+<li>Operation status.</li>
+<li>Invocation event number.</li>
+<li>Response event number.</li>
+</ul>
+<p>A global sequentially consistent atomic event
+counter establishes an ordering between recorded
+invocation and response events.</p>
+<p>The checker constructs real-time precedence
+constraints between nonoverlapping operations.</p>
+<p>It explores candidate sequential orderings
+that respect these constraints and validates
+each candidate against an independent sequential
+stack or queue model.</p>
+<p>The final container contents are also checked
+against the remaining reference-model contents.</p>
+<h3>Checker Self-Validation</h3>
+<p>The checker was tested using deliberately
+constructed legal and illegal operation histories.</p>
+<p>Validation includes:</p>
+<ul>
+<li>Correct sequential stack ordering.</li>
+<li>Correct sequential queue ordering.</li>
+<li>Incorrect FIFO ordering rejection.</li>
+<li>Incorrect LIFO ordering rejection.</li>
+<li>Invalid returned payload rejection.</li>
+<li>False empty-response rejection.</li>
+<li>Overlapping operation acceptance.</li>
+<li>Incorrect final-state rejection.</li>
+</ul>
+<h3>Linearizability Test Configuration</h3>
+<table>
+<thead>
+<tr>
+<th>Parameter</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Container implementations</td>
+<td>8</td>
+</tr>
+<tr>
+<td>Worker threads per history</td>
+<td>3</td>
+</tr>
+<tr>
+<td>Operations per worker</td>
+<td>4</td>
+</tr>
+<tr>
+<td>Operations per history</td>
+<td>12</td>
+</tr>
+<tr>
+<td>Histories per container</td>
+<td>200</td>
+</tr>
+<tr>
+<td>Total histories</td>
+<td>1600</td>
+</tr>
+<tr>
+<td>Total recorded operations</td>
+<td>19200</td>
+</tr>
+</tbody>
+</table>
+<h3>Linearizability Results</h3>
+<table>
+<thead>
+<tr>
+<th>Container</th>
+<th>Histories</th>
+<th>Recorded Operations</th>
+<th>Result</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SGL Stack</td>
+<td>200</td>
+<td>2400</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>SGL Queue</td>
+<td>200</td>
+<td>2400</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Treiber Stack</td>
+<td>200</td>
+<td>2400</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Michael-Scott Queue</td>
+<td>200</td>
+<td>2400</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Elimination SGL Stack</td>
+<td>200</td>
+<td>2400</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Elimination Treiber Stack</td>
+<td>200</td>
+<td>2400</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Flat-Combining Stack</td>
+<td>200</td>
+<td>2400</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Flat-Combining Queue</td>
+<td>200</td>
+<td>2400</td>
+<td>PASS</td>
+</tr>
+<tr>
+<td>Total</td>
+<td>1600</td>
+<td>19200</td>
+<td>PASS</td>
+</tr>
+</tbody>
+</table>
+<p>Every tested history admitted a legal sequential
+ordering consistent with the observed operation
+results and recorded real-time constraints.</p>
+<p>Final container contents were also consistent
+with at least one legal linearization.</p>
+<p>These results provide bounded empirical
+linearizability evidence.</p>
+<p>They do not constitute a formal proof of
+linearizability for every possible execution.</p>
+<h3>Checker Complexity</h3>
+<p>For a history containing N operations:</p>
+<ul>
+<li>Predecessor construction requires O(N^2) time.</li>
+<li>Exhaustive backtracking has factorial
+  worst-case growth.</li>
+<li>Reference-model copies require O(N^2)
+  auxiliary space across recursive calls.</li>
+<li>Per-thread ordering and synchronized rounds
+  reduce the number of eligible orderings.</li>
+</ul>
+<p>Small histories are used to keep exhaustive
+validation computationally practical.</p>
+<p>Large concurrent workloads are validated
+separately using stress tests.</p>
+<h3>Linearizability Testing Limitations</h3>
+<ul>
+<li>Only finite recorded histories are checked.</li>
+<li>Every history starts with an empty container.</li>
+<li>History instrumentation influences scheduling.</li>
+<li>Fixed seeds reproduce operation choices but
+  not necessarily operating-system scheduling.</li>
+<li>Synchronized operation rounds restrict the
+  interleavings that can occur.</li>
+<li>Recorded invocation and response intervals
+  conservatively enclose actual container calls.</li>
+<li>Successful elimination exchanges are not
+  independently confirmed by these tests.</li>
+<li>Allocation failures are not injected.</li>
+<li>Progress guarantees are not formally verified.</li>
+</ul>
+<h2>Comprehensive Memory Reclamation Validation</h2>
+<h3>Pointer-Lifetime Corrections</h3>
+<ul>
+<li>[x] Integer-address hazard pointer representation</li>
+<li>[x] Treiber stack integer-address links</li>
+<li>[x] Michael-Scott queue integer-address links</li>
+<li>[x] Protection of newly published queue nodes</li>
+<li>[x] Integer-address hazard pointer tests</li>
+<li>[x] Post-migration regression testing</li>
+<li>[x] 60 repeated stress executions</li>
+</ul>
+<p>Potentially stale node addresses are represented using uintptr_t.
+During concurrent traversal, address tokens are converted into node
+pointers for access only after the relevant hazard protection and
+validation. Quiescent destruction does not require hazard protection.</p>
+<p>The implementation targets Linux/GCC with conventional flat
+addresses and supported pointer-to-integer conversions.</p>
+<h3>Allocation Accounting</h3>
+<ul>
+<li>[x] Test-only allocation instrumentation</li>
+<li>[x] Allocation and deallocation accounting</li>
+<li>[x] Peak outstanding allocation measurement</li>
+<li>[x] Creation failure injection</li>
+<li>[x] Registration failure injection</li>
+<li>[x] Insertion failure injection</li>
+<li>[x] Sequential reclamation validation</li>
+<li>[x] Concurrent reclamation validation</li>
+<li>[x] Thread-ID reuse validation</li>
+<li>[x] Nonempty container destruction</li>
+<li>[x] Unused container destruction</li>
+</ul>
+<p>Allocation instrumentation uses GNU linker wrapping of malloc,
+calloc, and free. Instrumentation is linked only into the
+reclamation test executable and does not affect normal benchmarks.</p>
+<h3>Reclamation Test Results</h3>
+<table>
+<thead>
+<tr>
+<th>Container</th>
+<th style="text-align: right;">Sequential peak</th>
+<th style="text-align: right;">Concurrent peak</th>
+<th style="text-align: right;">Outstanding after destruction</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SGL Stack</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">11</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>SGL Queue</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">11</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Treiber Stack</td>
+<td style="text-align: right;">37</td>
+<td style="text-align: right;">333</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Michael-Scott Queue</td>
+<td style="text-align: right;">38</td>
+<td style="text-align: right;">335</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Elimination SGL</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">22</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Elimination Treiber</td>
+<td style="text-align: right;">39</td>
+<td style="text-align: right;">359</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Flat-Combining Stack</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">0</td>
+</tr>
+<tr>
+<td>Flat-Combining Queue</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">13</td>
+<td style="text-align: right;">0</td>
+</tr>
+</tbody>
+</table>
+<p>Peak values represent allocated objects, not allocated bytes.</p>
+<p>Validation coverage:</p>
+<ul>
+<li>Eight container implementations</li>
+<li>64 test-category executions</li>
+<li>800,000 sequential insert/remove pairs (1,600,000 operations)</li>
+<li>2,560,000 successful concurrent operations</li>
+<li>8,000 thread-ID reuse cycles</li>
+<li>80,000 live data nodes released during destruction</li>
+<li>51 individual allocation failure scenarios</li>
+<li>Zero outstanding tracked allocations after destruction</li>
+</ul>
+<h3>Allocation Failure Coverage</h3>
+<table>
+<thead>
+<tr>
+<th>Container</th>
+<th style="text-align: right;">Creation</th>
+<th style="text-align: right;">Registration</th>
+<th style="text-align: right;">Insertion</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>SGL Stack</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>SGL Queue</td>
+<td style="text-align: right;">3</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>Treiber Stack</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>Michael-Scott Queue</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>Elimination SGL</td>
+<td style="text-align: right;">6</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>Elimination Treiber</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>Flat-Combining Stack</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>Flat-Combining Queue</td>
+<td style="text-align: right;">5</td>
+<td style="text-align: right;">0</td>
+<td style="text-align: right;">1</td>
+</tr>
+<tr>
+<td>Total</td>
+<td style="text-align: right;">41</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">8</td>
+</tr>
+</tbody>
+</table>
+<p>All tested allocation failure scenarios passed.</p>
+<h3>Sanitizer Validation</h3>
+<ul>
+<li>[x] AddressSanitizer validation</li>
+<li>[x] LeakSanitizer validation</li>
+<li>[x] UndefinedBehaviorSanitizer validation</li>
+<li>[x] Complete 16-suite regression log reviewed</li>
+<li>[x] ThreadSanitizer validation</li>
+<li>[x] Target-platform atomic uintptr_t lock-free verification</li>
+</ul>
+<p>The final regression log contained all 16 test suites,
+ended with the final passing test, and contained no
+detected sanitizer diagnostics. The final command exit
+status was not retained in the reviewed log.</p>
+<h3>Reclamation Limitations</h3>
+<ul>
+<li>Finite testing does not constitute a formal correctness proof.</li>
+<li>Allocation accounting tracks objects rather than bytes.</li>
+<li>Aggregate allocation counts do not independently establish
+  correct allocation identity or absence of double frees.</li>
+<li>Peak outstanding allocation counts are workload-specific.</li>
+<li>GNU linker wrapping is platform-specific.</li>
+<li>Allocation instrumentation changes concurrent execution timing.</li>
+<li>Inactive hazard retirement lists may retain nodes until
+  thread-ID reuse or container destruction.</li>
+<li>Failure injection tests individual allocation failures,
+  not simultaneous failures or pthread resource failures.</li>
+<li>ThreadSanitizer regression passed in the later stage 19 validation.</li>
+</ul>
+<h3>Execution Instructions</h3>
+<pre><code>make
+make build/test_reclamation
+./build/test_reclamation -h
+./build/test_reclamation
+make test
+</code></pre>
+<h3>Later regression and sanitizer checks</h3>
+<p>The stage 19 records report 17 optimized C suites, 17 suites each under ASan/UBSan and TSan, 109 hardened benchmark integration groups in each of two Python modes, 74 startup failure groups, 183 final startup/benchmark groups under each sanitizer configuration, and 35 negative analyzer cases plus one valid control in each Python mode. Leak detection was enabled in the ASan validation. These are reported outcomes, not proofs. Earlier sixteen-suite logs did not retain the exit status; the later tests provide additional evidence. Allocation counts do not track identity independently, and startup injection does not directly cover worker registration failure or simultaneous failures.</p>
+<h2>5. Experimental methodology</h2>
+<p>The final dataset uses eight containers, six thread counts (1, 2, 4, 8, 16, 32), three insertion probabilities (25%, 50%, 75%), and ten repetitions: 144 configurations and 1,440 runs. Each run attempts 1,000,000 operations in aggregate, divided equally among workers. Prefill is 1,024, seed 12345, cooldown 0.1 seconds, safety deadline 60 seconds. Order is randomized. Prefill and drain are outside timed operations. Attempted throughput includes empty removals; successful throughput excludes them. Median throughput is the primary comparison; CV is sample standard deviation divided by mean, expressed as a percentage. Speedup divides median throughput by the same container's one-worker median; nominal efficiency divides speedup by worker count. Baselines are SGL of the corresponding type, except elimination Treiber uses Treiber. Ratios of medians are descriptive, not significance tests.</p>
+<p>The environment is Linux 5.15.0-204-generic, x86-64, KVM, Intel Xeon Gold 6226R, GCC 11.4.0, C11 -O2, Python 3.11.9, 32 visible logical CPUs, two logical CPU equivalents of cgroup quota and 2 GiB memory limit. <code>perf</code> was unavailable and perf_event_paranoid was 4. No hardware counter data are claimed. CPU time, context switches, RSS and cgroup statistics are alternative observations, not substitutes for cache-miss measurements.</p>
+<h2>6. Final results</h2>
+<p>All 1,440 runs completed with zero reported failures or operation errors. Of 1,440,000,000 attempts, 1,200,491,575 succeeded and 239,508,425 were empty removals. Runner elapsed time was 3,903.79 seconds. The cgroup experienced throttling in 22,594 of 39,038 periods (57.88%); 76 of 144 configurations had CV above 20% (52.78%). All valid repetitions were retained.</p>
+<h3>25% insertion</h3>
+<p><img alt="Stack throughput" src="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/stack_throughput_25.png" /></p>
+<p><img alt="Queue throughput" src="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/queue_throughput_25.png" /></p>
+<table>
+<thead>
+<tr>
+<th>Container</th>
+<th style="text-align: right;">Threads</th>
+<th style="text-align: right;">Attempted ops/sec</th>
+<th style="text-align: right;">Successful ops/sec</th>
+<th style="text-align: right;">CV (%)</th>
+<th style="text-align: right;">Speedup</th>
+<th style="text-align: right;">Relative baseline</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">36,126,730</td>
+<td style="text-align: right;">18,096,658</td>
+<td style="text-align: right;">1.44</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.946</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">71,045</td>
+<td style="text-align: right;">35,614</td>
+<td style="text-align: right;">21.55</td>
+<td style="text-align: right;">0.002</td>
+<td style="text-align: right;">0.013</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">104,559</td>
+<td style="text-align: right;">52,525</td>
+<td style="text-align: right;">28.55</td>
+<td style="text-align: right;">0.003</td>
+<td style="text-align: right;">0.014</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">168,187</td>
+<td style="text-align: right;">84,217</td>
+<td style="text-align: right;">17.48</td>
+<td style="text-align: right;">0.005</td>
+<td style="text-align: right;">0.066</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">311,079</td>
+<td style="text-align: right;">155,984</td>
+<td style="text-align: right;">11.08</td>
+<td style="text-align: right;">0.009</td>
+<td style="text-align: right;">0.288</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">347,506</td>
+<td style="text-align: right;">174,051</td>
+<td style="text-align: right;">9.29</td>
+<td style="text-align: right;">0.010</td>
+<td style="text-align: right;">0.516</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">29,833,207</td>
+<td style="text-align: right;">14,970,381</td>
+<td style="text-align: right;">0.91</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.957</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">5,796,329</td>
+<td style="text-align: right;">2,904,193</td>
+<td style="text-align: right;">35.91</td>
+<td style="text-align: right;">0.194</td>
+<td style="text-align: right;">0.847</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">3,313,818</td>
+<td style="text-align: right;">1,659,339</td>
+<td style="text-align: right;">41.50</td>
+<td style="text-align: right;">0.111</td>
+<td style="text-align: right;">1.137</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1,100,059</td>
+<td style="text-align: right;">551,860</td>
+<td style="text-align: right;">33.37</td>
+<td style="text-align: right;">0.037</td>
+<td style="text-align: right;">0.799</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">713,968</td>
+<td style="text-align: right;">357,313</td>
+<td style="text-align: right;">29.66</td>
+<td style="text-align: right;">0.024</td>
+<td style="text-align: right;">0.745</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">410,634</td>
+<td style="text-align: right;">205,414</td>
+<td style="text-align: right;">19.75</td>
+<td style="text-align: right;">0.014</td>
+<td style="text-align: right;">0.928</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">26,142,408</td>
+<td style="text-align: right;">13,126,140</td>
+<td style="text-align: right;">2.02</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.685</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">7,825,512</td>
+<td style="text-align: right;">3,922,711</td>
+<td style="text-align: right;">30.48</td>
+<td style="text-align: right;">0.299</td>
+<td style="text-align: right;">1.151</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1,753,755</td>
+<td style="text-align: right;">875,744</td>
+<td style="text-align: right;">41.12</td>
+<td style="text-align: right;">0.067</td>
+<td style="text-align: right;">0.245</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1,443,302</td>
+<td style="text-align: right;">725,014</td>
+<td style="text-align: right;">25.18</td>
+<td style="text-align: right;">0.055</td>
+<td style="text-align: right;">0.513</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">308,969</td>
+<td style="text-align: right;">154,406</td>
+<td style="text-align: right;">11.53</td>
+<td style="text-align: right;">0.012</td>
+<td style="text-align: right;">0.237</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">266,381</td>
+<td style="text-align: right;">133,456</td>
+<td style="text-align: right;">21.56</td>
+<td style="text-align: right;">0.010</td>
+<td style="text-align: right;">0.400</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">26,005,381</td>
+<td style="text-align: right;">13,045,649</td>
+<td style="text-align: right;">4.15</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.681</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">8,401,718</td>
+<td style="text-align: right;">4,209,979</td>
+<td style="text-align: right;">42.77</td>
+<td style="text-align: right;">0.323</td>
+<td style="text-align: right;">1.481</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">2,610,560</td>
+<td style="text-align: right;">1,310,647</td>
+<td style="text-align: right;">39.51</td>
+<td style="text-align: right;">0.100</td>
+<td style="text-align: right;">0.338</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1,074,762</td>
+<td style="text-align: right;">538,316</td>
+<td style="text-align: right;">27.75</td>
+<td style="text-align: right;">0.041</td>
+<td style="text-align: right;">0.421</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">340,094</td>
+<td style="text-align: right;">170,418</td>
+<td style="text-align: right;">12.36</td>
+<td style="text-align: right;">0.013</td>
+<td style="text-align: right;">0.315</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">301,688</td>
+<td style="text-align: right;">151,251</td>
+<td style="text-align: right;">15.90</td>
+<td style="text-align: right;">0.012</td>
+<td style="text-align: right;">0.448</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">14,072,898</td>
+<td style="text-align: right;">7,053,743</td>
+<td style="text-align: right;">0.37</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.369</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4,562,487</td>
+<td style="text-align: right;">2,285,554</td>
+<td style="text-align: right;">27.92</td>
+<td style="text-align: right;">0.324</td>
+<td style="text-align: right;">0.671</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">993,218</td>
+<td style="text-align: right;">499,088</td>
+<td style="text-align: right;">50.43</td>
+<td style="text-align: right;">0.071</td>
+<td style="text-align: right;">0.139</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">582,268</td>
+<td style="text-align: right;">291,368</td>
+<td style="text-align: right;">34.00</td>
+<td style="text-align: right;">0.041</td>
+<td style="text-align: right;">0.207</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">492,914</td>
+<td style="text-align: right;">246,881</td>
+<td style="text-align: right;">21.24</td>
+<td style="text-align: right;">0.035</td>
+<td style="text-align: right;">0.378</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">196,529</td>
+<td style="text-align: right;">98,492</td>
+<td style="text-align: right;">26.80</td>
+<td style="text-align: right;">0.014</td>
+<td style="text-align: right;">0.295</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">38,157,201</td>
+<td style="text-align: right;">19,132,098</td>
+<td style="text-align: right;">1.61</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">6,799,316</td>
+<td style="text-align: right;">3,405,533</td>
+<td style="text-align: right;">40.61</td>
+<td style="text-align: right;">0.178</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">7,167,430</td>
+<td style="text-align: right;">3,594,237</td>
+<td style="text-align: right;">19.42</td>
+<td style="text-align: right;">0.188</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">2,815,668</td>
+<td style="text-align: right;">1,412,755</td>
+<td style="text-align: right;">15.24</td>
+<td style="text-align: right;">0.074</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">1,304,730</td>
+<td style="text-align: right;">653,241</td>
+<td style="text-align: right;">12.93</td>
+<td style="text-align: right;">0.034</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">665,773</td>
+<td style="text-align: right;">333,537</td>
+<td style="text-align: right;">8.09</td>
+<td style="text-align: right;">0.017</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">38,198,798</td>
+<td style="text-align: right;">19,144,091</td>
+<td style="text-align: right;">8.32</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">5,672,330</td>
+<td style="text-align: right;">2,839,512</td>
+<td style="text-align: right;">59.87</td>
+<td style="text-align: right;">0.148</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">7,732,964</td>
+<td style="text-align: right;">3,882,999</td>
+<td style="text-align: right;">17.98</td>
+<td style="text-align: right;">0.202</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">2,552,671</td>
+<td style="text-align: right;">1,277,855</td>
+<td style="text-align: right;">12.23</td>
+<td style="text-align: right;">0.067</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">1,080,533</td>
+<td style="text-align: right;">542,026</td>
+<td style="text-align: right;">17.76</td>
+<td style="text-align: right;">0.028</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">674,104</td>
+<td style="text-align: right;">337,261</td>
+<td style="text-align: right;">4.57</td>
+<td style="text-align: right;">0.018</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">31,184,930</td>
+<td style="text-align: right;">15,673,268</td>
+<td style="text-align: right;">1.00</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.816</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">6,843,986</td>
+<td style="text-align: right;">3,433,121</td>
+<td style="text-align: right;">14.62</td>
+<td style="text-align: right;">0.219</td>
+<td style="text-align: right;">1.207</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">2,914,351</td>
+<td style="text-align: right;">1,459,464</td>
+<td style="text-align: right;">38.05</td>
+<td style="text-align: right;">0.093</td>
+<td style="text-align: right;">0.377</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1,376,325</td>
+<td style="text-align: right;">689,573</td>
+<td style="text-align: right;">36.74</td>
+<td style="text-align: right;">0.044</td>
+<td style="text-align: right;">0.539</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">958,920</td>
+<td style="text-align: right;">480,251</td>
+<td style="text-align: right;">20.96</td>
+<td style="text-align: right;">0.031</td>
+<td style="text-align: right;">0.887</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">442,582</td>
+<td style="text-align: right;">221,671</td>
+<td style="text-align: right;">19.88</td>
+<td style="text-align: right;">0.014</td>
+<td style="text-align: right;">0.657</td>
+</tr>
+</tbody>
+</table>
+<h3>50% insertion</h3>
+<p><img alt="Stack throughput" src="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/stack_throughput_50.png" /></p>
+<p><img alt="Queue throughput" src="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/queue_throughput_50.png" /></p>
+<table>
+<thead>
+<tr>
+<th>Container</th>
+<th style="text-align: right;">Threads</th>
+<th style="text-align: right;">Attempted ops/sec</th>
+<th style="text-align: right;">Successful ops/sec</th>
+<th style="text-align: right;">CV (%)</th>
+<th style="text-align: right;">Speedup</th>
+<th style="text-align: right;">Relative baseline</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">29,071,879</td>
+<td style="text-align: right;">29,058,003</td>
+<td style="text-align: right;">1.24</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.942</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">72,249</td>
+<td style="text-align: right;">72,231</td>
+<td style="text-align: right;">23.21</td>
+<td style="text-align: right;">0.002</td>
+<td style="text-align: right;">0.017</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">109,181</td>
+<td style="text-align: right;">109,181</td>
+<td style="text-align: right;">21.89</td>
+<td style="text-align: right;">0.004</td>
+<td style="text-align: right;">0.021</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">200,441</td>
+<td style="text-align: right;">200,402</td>
+<td style="text-align: right;">15.48</td>
+<td style="text-align: right;">0.007</td>
+<td style="text-align: right;">0.098</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">359,371</td>
+<td style="text-align: right;">359,371</td>
+<td style="text-align: right;">25.96</td>
+<td style="text-align: right;">0.012</td>
+<td style="text-align: right;">0.431</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">382,793</td>
+<td style="text-align: right;">382,548</td>
+<td style="text-align: right;">9.78</td>
+<td style="text-align: right;">0.013</td>
+<td style="text-align: right;">0.769</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">22,441,420</td>
+<td style="text-align: right;">22,441,420</td>
+<td style="text-align: right;">9.65</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.956</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4,081,226</td>
+<td style="text-align: right;">4,078,059</td>
+<td style="text-align: right;">26.89</td>
+<td style="text-align: right;">0.182</td>
+<td style="text-align: right;">0.895</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1,477,664</td>
+<td style="text-align: right;">1,477,064</td>
+<td style="text-align: right;">36.27</td>
+<td style="text-align: right;">0.066</td>
+<td style="text-align: right;">0.749</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">490,497</td>
+<td style="text-align: right;">490,239</td>
+<td style="text-align: right;">31.09</td>
+<td style="text-align: right;">0.022</td>
+<td style="text-align: right;">0.709</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">430,576</td>
+<td style="text-align: right;">430,425</td>
+<td style="text-align: right;">12.72</td>
+<td style="text-align: right;">0.019</td>
+<td style="text-align: right;">0.770</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">233,827</td>
+<td style="text-align: right;">233,827</td>
+<td style="text-align: right;">17.05</td>
+<td style="text-align: right;">0.010</td>
+<td style="text-align: right;">1.061</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">22,351,496</td>
+<td style="text-align: right;">22,351,496</td>
+<td style="text-align: right;">2.39</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.733</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">5,792,754</td>
+<td style="text-align: right;">5,792,625</td>
+<td style="text-align: right;">25.55</td>
+<td style="text-align: right;">0.259</td>
+<td style="text-align: right;">1.116</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1,699,200</td>
+<td style="text-align: right;">1,699,200</td>
+<td style="text-align: right;">40.04</td>
+<td style="text-align: right;">0.076</td>
+<td style="text-align: right;">0.433</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1,064,003</td>
+<td style="text-align: right;">1,063,246</td>
+<td style="text-align: right;">26.69</td>
+<td style="text-align: right;">0.048</td>
+<td style="text-align: right;">0.626</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">288,448</td>
+<td style="text-align: right;">288,369</td>
+<td style="text-align: right;">23.58</td>
+<td style="text-align: right;">0.013</td>
+<td style="text-align: right;">0.367</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">255,025</td>
+<td style="text-align: right;">255,025</td>
+<td style="text-align: right;">21.30</td>
+<td style="text-align: right;">0.011</td>
+<td style="text-align: right;">0.669</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">22,363,925</td>
+<td style="text-align: right;">22,363,925</td>
+<td style="text-align: right;">1.55</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.724</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">6,785,757</td>
+<td style="text-align: right;">6,785,757</td>
+<td style="text-align: right;">35.70</td>
+<td style="text-align: right;">0.303</td>
+<td style="text-align: right;">1.558</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1,757,168</td>
+<td style="text-align: right;">1,756,533</td>
+<td style="text-align: right;">50.94</td>
+<td style="text-align: right;">0.079</td>
+<td style="text-align: right;">0.345</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">872,330</td>
+<td style="text-align: right;">871,896</td>
+<td style="text-align: right;">23.87</td>
+<td style="text-align: right;">0.039</td>
+<td style="text-align: right;">0.425</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">291,501</td>
+<td style="text-align: right;">291,460</td>
+<td style="text-align: right;">24.07</td>
+<td style="text-align: right;">0.013</td>
+<td style="text-align: right;">0.349</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">234,383</td>
+<td style="text-align: right;">234,362</td>
+<td style="text-align: right;">14.99</td>
+<td style="text-align: right;">0.010</td>
+<td style="text-align: right;">0.471</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">12,142,056</td>
+<td style="text-align: right;">12,140,850</td>
+<td style="text-align: right;">2.29</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.398</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">3,292,124</td>
+<td style="text-align: right;">3,292,124</td>
+<td style="text-align: right;">86.21</td>
+<td style="text-align: right;">0.271</td>
+<td style="text-align: right;">0.634</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1,236,166</td>
+<td style="text-align: right;">1,236,166</td>
+<td style="text-align: right;">34.80</td>
+<td style="text-align: right;">0.102</td>
+<td style="text-align: right;">0.315</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">357,461</td>
+<td style="text-align: right;">357,461</td>
+<td style="text-align: right;">24.25</td>
+<td style="text-align: right;">0.029</td>
+<td style="text-align: right;">0.210</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">321,709</td>
+<td style="text-align: right;">321,664</td>
+<td style="text-align: right;">22.28</td>
+<td style="text-align: right;">0.026</td>
+<td style="text-align: right;">0.410</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">113,042</td>
+<td style="text-align: right;">113,035</td>
+<td style="text-align: right;">20.86</td>
+<td style="text-align: right;">0.009</td>
+<td style="text-align: right;">0.296</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">30,485,103</td>
+<td style="text-align: right;">30,467,546</td>
+<td style="text-align: right;">1.26</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">5,191,268</td>
+<td style="text-align: right;">5,190,417</td>
+<td style="text-align: right;">30.06</td>
+<td style="text-align: right;">0.170</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">3,921,866</td>
+<td style="text-align: right;">3,921,208</td>
+<td style="text-align: right;">13.14</td>
+<td style="text-align: right;">0.129</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1,700,309</td>
+<td style="text-align: right;">1,700,309</td>
+<td style="text-align: right;">29.39</td>
+<td style="text-align: right;">0.056</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">785,604</td>
+<td style="text-align: right;">785,563</td>
+<td style="text-align: right;">22.58</td>
+<td style="text-align: right;">0.026</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">381,470</td>
+<td style="text-align: right;">381,470</td>
+<td style="text-align: right;">18.73</td>
+<td style="text-align: right;">0.013</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">30,875,656</td>
+<td style="text-align: right;">30,875,656</td>
+<td style="text-align: right;">2.93</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4,355,259</td>
+<td style="text-align: right;">4,351,732</td>
+<td style="text-align: right;">60.65</td>
+<td style="text-align: right;">0.141</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">5,092,062</td>
+<td style="text-align: right;">5,092,062</td>
+<td style="text-align: right;">12.64</td>
+<td style="text-align: right;">0.165</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">2,053,240</td>
+<td style="text-align: right;">2,053,240</td>
+<td style="text-align: right;">15.05</td>
+<td style="text-align: right;">0.067</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">834,168</td>
+<td style="text-align: right;">834,124</td>
+<td style="text-align: right;">15.92</td>
+<td style="text-align: right;">0.027</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">497,720</td>
+<td style="text-align: right;">497,720</td>
+<td style="text-align: right;">7.42</td>
+<td style="text-align: right;">0.016</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">23,480,695</td>
+<td style="text-align: right;">23,480,695</td>
+<td style="text-align: right;">1.51</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.760</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4,560,911</td>
+<td style="text-align: right;">4,560,911</td>
+<td style="text-align: right;">103.48</td>
+<td style="text-align: right;">0.194</td>
+<td style="text-align: right;">1.047</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1,973,520</td>
+<td style="text-align: right;">1,973,520</td>
+<td style="text-align: right;">44.24</td>
+<td style="text-align: right;">0.084</td>
+<td style="text-align: right;">0.388</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">692,250</td>
+<td style="text-align: right;">692,180</td>
+<td style="text-align: right;">51.06</td>
+<td style="text-align: right;">0.029</td>
+<td style="text-align: right;">0.337</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">559,280</td>
+<td style="text-align: right;">559,170</td>
+<td style="text-align: right;">20.96</td>
+<td style="text-align: right;">0.024</td>
+<td style="text-align: right;">0.670</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">220,434</td>
+<td style="text-align: right;">220,434</td>
+<td style="text-align: right;">25.02</td>
+<td style="text-align: right;">0.009</td>
+<td style="text-align: right;">0.443</td>
+</tr>
+</tbody>
+</table>
+<h3>75% insertion</h3>
+<p><img alt="Stack throughput" src="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/stack_throughput_75.png" /></p>
+<p><img alt="Queue throughput" src="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/queue_throughput_75.png" /></p>
+<table>
+<thead>
+<tr>
+<th>Container</th>
+<th style="text-align: right;">Threads</th>
+<th style="text-align: right;">Attempted ops/sec</th>
+<th style="text-align: right;">Successful ops/sec</th>
+<th style="text-align: right;">CV (%)</th>
+<th style="text-align: right;">Speedup</th>
+<th style="text-align: right;">Relative baseline</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">20,007,186</td>
+<td style="text-align: right;">20,007,186</td>
+<td style="text-align: right;">2.52</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.980</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">81,525</td>
+<td style="text-align: right;">81,525</td>
+<td style="text-align: right;">20.05</td>
+<td style="text-align: right;">0.004</td>
+<td style="text-align: right;">0.015</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">93,776</td>
+<td style="text-align: right;">93,776</td>
+<td style="text-align: right;">32.36</td>
+<td style="text-align: right;">0.005</td>
+<td style="text-align: right;">0.018</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">175,015</td>
+<td style="text-align: right;">175,015</td>
+<td style="text-align: right;">25.55</td>
+<td style="text-align: right;">0.009</td>
+<td style="text-align: right;">0.094</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">295,264</td>
+<td style="text-align: right;">295,264</td>
+<td style="text-align: right;">31.26</td>
+<td style="text-align: right;">0.015</td>
+<td style="text-align: right;">0.344</td>
+</tr>
+<tr>
+<td>elim-sgl</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">342,519</td>
+<td style="text-align: right;">342,519</td>
+<td style="text-align: right;">6.95</td>
+<td style="text-align: right;">0.017</td>
+<td style="text-align: right;">0.647</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">15,306,310</td>
+<td style="text-align: right;">15,306,310</td>
+<td style="text-align: right;">1.91</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.971</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">4,269,926</td>
+<td style="text-align: right;">4,269,926</td>
+<td style="text-align: right;">22.42</td>
+<td style="text-align: right;">0.279</td>
+<td style="text-align: right;">0.787</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1,373,259</td>
+<td style="text-align: right;">1,373,259</td>
+<td style="text-align: right;">35.69</td>
+<td style="text-align: right;">0.090</td>
+<td style="text-align: right;">0.936</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">603,599</td>
+<td style="text-align: right;">603,599</td>
+<td style="text-align: right;">12.14</td>
+<td style="text-align: right;">0.039</td>
+<td style="text-align: right;">0.861</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">448,563</td>
+<td style="text-align: right;">448,563</td>
+<td style="text-align: right;">16.21</td>
+<td style="text-align: right;">0.029</td>
+<td style="text-align: right;">0.817</td>
+</tr>
+<tr>
+<td>elim-treiber</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">201,604</td>
+<td style="text-align: right;">201,604</td>
+<td style="text-align: right;">16.75</td>
+<td style="text-align: right;">0.013</td>
+<td style="text-align: right;">0.971</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">15,807,439</td>
+<td style="text-align: right;">15,807,439</td>
+<td style="text-align: right;">3.89</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.786</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">5,172,877</td>
+<td style="text-align: right;">5,172,877</td>
+<td style="text-align: right;">34.15</td>
+<td style="text-align: right;">0.327</td>
+<td style="text-align: right;">0.857</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">2,259,490</td>
+<td style="text-align: right;">2,259,490</td>
+<td style="text-align: right;">40.20</td>
+<td style="text-align: right;">0.143</td>
+<td style="text-align: right;">0.522</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">784,400</td>
+<td style="text-align: right;">784,400</td>
+<td style="text-align: right;">28.88</td>
+<td style="text-align: right;">0.050</td>
+<td style="text-align: right;">0.481</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">285,989</td>
+<td style="text-align: right;">285,989</td>
+<td style="text-align: right;">31.53</td>
+<td style="text-align: right;">0.018</td>
+<td style="text-align: right;">0.392</td>
+</tr>
+<tr>
+<td>fc-queue</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">210,239</td>
+<td style="text-align: right;">210,239</td>
+<td style="text-align: right;">17.49</td>
+<td style="text-align: right;">0.013</td>
+<td style="text-align: right;">0.570</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">15,888,829</td>
+<td style="text-align: right;">15,888,829</td>
+<td style="text-align: right;">2.94</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.779</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">6,559,606</td>
+<td style="text-align: right;">6,559,606</td>
+<td style="text-align: right;">35.44</td>
+<td style="text-align: right;">0.413</td>
+<td style="text-align: right;">1.170</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1,303,114</td>
+<td style="text-align: right;">1,303,114</td>
+<td style="text-align: right;">37.68</td>
+<td style="text-align: right;">0.082</td>
+<td style="text-align: right;">0.252</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">771,636</td>
+<td style="text-align: right;">771,636</td>
+<td style="text-align: right;">31.62</td>
+<td style="text-align: right;">0.049</td>
+<td style="text-align: right;">0.413</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">288,430</td>
+<td style="text-align: right;">288,430</td>
+<td style="text-align: right;">30.23</td>
+<td style="text-align: right;">0.018</td>
+<td style="text-align: right;">0.336</td>
+</tr>
+<tr>
+<td>fc-stack</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">220,573</td>
+<td style="text-align: right;">220,573</td>
+<td style="text-align: right;">12.09</td>
+<td style="text-align: right;">0.014</td>
+<td style="text-align: right;">0.417</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">9,558,348</td>
+<td style="text-align: right;">9,558,348</td>
+<td style="text-align: right;">4.76</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.475</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">3,111,576</td>
+<td style="text-align: right;">3,111,576</td>
+<td style="text-align: right;">27.50</td>
+<td style="text-align: right;">0.326</td>
+<td style="text-align: right;">0.515</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">613,770</td>
+<td style="text-align: right;">613,770</td>
+<td style="text-align: right;">43.44</td>
+<td style="text-align: right;">0.064</td>
+<td style="text-align: right;">0.142</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">292,612</td>
+<td style="text-align: right;">292,612</td>
+<td style="text-align: right;">43.42</td>
+<td style="text-align: right;">0.031</td>
+<td style="text-align: right;">0.179</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">265,489</td>
+<td style="text-align: right;">265,489</td>
+<td style="text-align: right;">20.13</td>
+<td style="text-align: right;">0.028</td>
+<td style="text-align: right;">0.363</td>
+</tr>
+<tr>
+<td>ms-queue</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">103,741</td>
+<td style="text-align: right;">103,741</td>
+<td style="text-align: right;">12.57</td>
+<td style="text-align: right;">0.011</td>
+<td style="text-align: right;">0.281</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">20,122,417</td>
+<td style="text-align: right;">20,122,417</td>
+<td style="text-align: right;">3.36</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">6,036,914</td>
+<td style="text-align: right;">6,036,914</td>
+<td style="text-align: right;">22.17</td>
+<td style="text-align: right;">0.300</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">4,327,520</td>
+<td style="text-align: right;">4,327,520</td>
+<td style="text-align: right;">8.89</td>
+<td style="text-align: right;">0.215</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1,631,562</td>
+<td style="text-align: right;">1,631,562</td>
+<td style="text-align: right;">22.33</td>
+<td style="text-align: right;">0.081</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">730,403</td>
+<td style="text-align: right;">730,403</td>
+<td style="text-align: right;">15.90</td>
+<td style="text-align: right;">0.036</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-queue</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">368,706</td>
+<td style="text-align: right;">368,706</td>
+<td style="text-align: right;">7.95</td>
+<td style="text-align: right;">0.018</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">20,406,306</td>
+<td style="text-align: right;">20,406,306</td>
+<td style="text-align: right;">3.86</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">5,605,018</td>
+<td style="text-align: right;">5,605,018</td>
+<td style="text-align: right;">32.90</td>
+<td style="text-align: right;">0.275</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">5,176,807</td>
+<td style="text-align: right;">5,176,807</td>
+<td style="text-align: right;">15.64</td>
+<td style="text-align: right;">0.254</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">1,868,955</td>
+<td style="text-align: right;">1,868,955</td>
+<td style="text-align: right;">11.33</td>
+<td style="text-align: right;">0.092</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">859,257</td>
+<td style="text-align: right;">859,257</td>
+<td style="text-align: right;">11.47</td>
+<td style="text-align: right;">0.042</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>sgl-stack</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">529,077</td>
+<td style="text-align: right;">529,077</td>
+<td style="text-align: right;">4.12</td>
+<td style="text-align: right;">0.026</td>
+<td style="text-align: right;">1.000</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">1</td>
+<td style="text-align: right;">15,757,524</td>
+<td style="text-align: right;">15,757,524</td>
+<td style="text-align: right;">2.10</td>
+<td style="text-align: right;">1.000</td>
+<td style="text-align: right;">0.772</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">2</td>
+<td style="text-align: right;">5,427,987</td>
+<td style="text-align: right;">5,427,987</td>
+<td style="text-align: right;">38.78</td>
+<td style="text-align: right;">0.344</td>
+<td style="text-align: right;">0.968</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">4</td>
+<td style="text-align: right;">1,466,932</td>
+<td style="text-align: right;">1,466,932</td>
+<td style="text-align: right;">23.67</td>
+<td style="text-align: right;">0.093</td>
+<td style="text-align: right;">0.283</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">8</td>
+<td style="text-align: right;">700,820</td>
+<td style="text-align: right;">700,820</td>
+<td style="text-align: right;">20.19</td>
+<td style="text-align: right;">0.044</td>
+<td style="text-align: right;">0.375</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">16</td>
+<td style="text-align: right;">548,882</td>
+<td style="text-align: right;">548,882</td>
+<td style="text-align: right;">15.13</td>
+<td style="text-align: right;">0.035</td>
+<td style="text-align: right;">0.639</td>
+</tr>
+<tr>
+<td>treiber</td>
+<td style="text-align: right;">32</td>
+<td style="text-align: right;">207,612</td>
+<td style="text-align: right;">207,612</td>
+<td style="text-align: right;">17.30</td>
+<td style="text-align: right;">0.013</td>
+<td style="text-align: right;">0.392</td>
+</tr>
+</tbody>
+</table>
+<h2>7. Interpretation</h2>
+<p>No multithreaded configuration exceeded its own single-thread median throughput. The highest multithreaded speedup was 0.413 (FC stack, two workers, 75% insertion). This is not evidence that concurrency is universally slower: the restricted CPU quota, synchronization, allocation, scheduling and shared-memory contention all plausibly contribute, but their individual effects were not isolated.</p>
+<p>For 50% insertion, FC stack at two workers achieved 6.786 million attempted operations/s versus SGL stack's 4.355 million (+55.8%); FC queue achieved 5.793 million versus SGL queue's 5.191 million (+11.6%). At four workers both FC variants fell below their SGL baselines. The balanced two-worker Treiber CV was 103.48%, illustrating the instability of some comparisons. The Michael–Scott queue was below SGL queue in every reported configuration. Hazard protection, CAS retries and helping are plausible overheads, not measured causal contributions.</p>
+<p>At 25% insertion, roughly half of attempted operations succeed because removal demand exceeds insertion supply after initial occupancy is consumed. At 75% insertion, occupancy grows, increasing allocation and live memory demand. The workloads are not steady-state occupancy-controlled experiments.</p>
+<h3>Elimination</h3>
+<p>Mutex-based elimination did not beat the SGL baseline in any reported configuration, despite documented substantial exchange success in some configurations. At 50% insertion and two workers it achieved 72,249 attempts/s, only 1.7% of SGL throughput. At 32 workers the ratio improved to 0.769, still below baseline. Atomic elimination exceeded Treiber at 25% insertion/four workers (1.137x) and 50% insertion/32 workers (1.061x); neither establishes significance. Waiting, probing and fallback overhead can outweigh avoided central operations. The two exchanger designs differ, so the comparison does not isolate the effect of mutex versus atomic synchronization.</p>
+<p>Elimination success rate is successful eliminated operations divided by attempts to exchange; two successful operations form one pair. The fraction of all operations eliminated has a different denominator. Single-thread exchange rates are undefined when no exchanges are attempted.</p>
+<h3>Flat combining</h3>
+<p>Batching is measured as combined operations per session; lock failure rate is failed try-lock attempts divided by lock attempts. Batching can amortize lock acquisition but publication scans and waiting can offset gains. Earlier standalone tests observed 3.73, 5.35 and 5.84 operations/session for one, four and eight rounds respectively; these are not final benchmark measurements. The final throughput comparisons above show that batching does not guarantee improved throughput at every worker count.</p>
+<h3>Resource observations and figure index</h3>
+<p>CPU equivalents represent process CPU seconds divided by elapsed seconds, not physical core utilization. RSS is a process peak, not a leak measurement. Context switches reflect scheduling activity and do not independently identify lock contention. Minimum-to-maximum bands are observed ranges, not confidence intervals. The following figures preserve the detailed algorithm and resource measurements for each workload; numerical resource and batching summaries are available in the committed summary CSV. This report does not invent values absent from the supplied summary.</p>
+<p>Successful throughput: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/successful_throughput_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/successful_throughput_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/successful_throughput_75.png">75%</a></p>
+<p>Speedup: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/thread_speedup_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/thread_speedup_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/thread_speedup_75.png">75%</a></p>
+<p>Nominal efficiency: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/nominal_efficiency_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/nominal_efficiency_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/nominal_efficiency_75.png">75%</a></p>
+<p>Elimination success: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_success_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_success_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_success_75.png">75%</a></p>
+<p>Elimination relative throughput: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_baseline_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_baseline_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_baseline_75.png">75%</a></p>
+<p>FC batching: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_batching_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_batching_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_batching_75.png">75%</a></p>
+<p>FC lock failures: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_lock_failures_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_lock_failures_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_lock_failures_75.png">75%</a></p>
+<p>Empty removals: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/empty_removals_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/empty_removals_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/empty_removals_75.png">75%</a></p>
+<p>CPU equivalents: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/cpu_equivalents_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/cpu_equivalents_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/cpu_equivalents_75.png">75%</a></p>
+<p>Peak RSS: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/peak_rss_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/peak_rss_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/peak_rss_75.png">75%</a></p>
+<p>Voluntary switches: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/voluntary_switches_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/voluntary_switches_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/voluntary_switches_75.png">75%</a></p>
+<p>Involuntary switches: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/involuntary_switches_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/involuntary_switches_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/involuntary_switches_75.png">75%</a></p>
+<p>Variability: <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/variability_25.png">25%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/variability_50.png">50%</a> | <a href="results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/variability_75.png">75%</a></p>
+<h2>8. Build and reproduce</h2>
+<p>Requirements: Linux, GCC with C11, pthreads, GNU Make/linker, Bash, GNU timeout, Python 3 and Matplotlib for plotting.</p>
+<pre><code class="language-sh">make clean
+make
+./atomic -h
+./atomic --list
+./atomic_bench -h
+make test
+make test-benchmark
+make test-benchmark-startup
+python3 scripts/test_experiments.py results/experiments/commit19b_pilot
+</code></pre>
+<p>Example benchmark:</p>
+<pre><code class="language-sh">./atomic_bench --container treiber --threads 8 --duration 60 --insert-percent 50 --prefill 1024 --max-ops 125000 --seed 12345 --csv
+</code></pre>
+<p>Reproduce the full experiment in a new directory (the recorded run took about 65 minutes):</p>
+<pre><code class="language-sh">OUT=&quot;results/experiments/reproduction_$(date -u +%Y%m%dT%H%M%SZ)&quot;
+python3 scripts/run_experiments.py --profile full --operations 1000000 --repetitions 10 --seed 12345 --cooldown 0.1 --output &quot;$OUT&quot;
+make experiment-analyze RESULTS=&quot;$OUT&quot;
+make experiment-plot RESULTS=&quot;$OUT&quot;
+</code></pre>
+<p>Recorded dataset: <code>results/experiments/commit20_final_1000000_10r_20261205T121101Z</code>. Verify original checksums before regenerating derived files; use a copy if preserving exact committed bytes.</p>
+<pre><code class="language-sh">(cd results/experiments/commit20_final_1000000_10r_20261205T121101Z &amp;&amp; sha256sum -c SHA256SUMS)
+</code></pre>
+<p>Benchmark source revision: <code>4a3da7d5af68526f1ff28445641e469f267c8a2f</code>. Executable SHA-256: <code>c4bf2aee24b5dd6e1b7deb50f5806addcb00d3b54f1bc4518c114b7881738c64</code>. Raw CSV SHA-256: <code>57f1f7a4af49b52a4710472e3d464490bc657bccb932ad004df08b1f3739d1e7</code>.</p>
+<h2>9. Known bugs and limitations</h2>
+<p>No unresolved container failure is identified in the reviewed test summaries. This is not a claim of bug-free code. Finite histories, instrumentation, bounded workloads, platform-specific pointer conversion, delayed retirement cleanup, unsupported cancellation/destruction, possible false sharing, blocking allocation, lack of starvation guarantees, aggregate rather than identity-based benchmark conservation, incomplete failure injection and lack of hardware counters limit the conclusions. Fixed-work tail effects, different operation mixes across thread counts, short intervals, quota throttling and other cgroup activity confound performance. No formal progress proof or statistical significance claim is made. Historical PROJECT.md entries describe earlier stages; final results supersede pilot conclusions.</p>
+<h2>10. Submitted file inventory</h2>
+<p>The following inventory describes every tracked file at stage 20 plus this report. Generated binaries and temporary review files are not submission files.</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>.gitattributes</code></td>
+<td>Preserves CSV bytes and CRLF endings</td>
+</tr>
+<tr>
+<td><code>.gitignore</code></td>
+<td>Excludes generated and temporary files</td>
+</tr>
+<tr>
+<td><code>Makefile</code></td>
+<td>Build, test and experiment targets</td>
+</tr>
+<tr>
+<td><code>PROJECT.md</code></td>
+<td>Development history and evidence</td>
+</tr>
+<tr>
+<td><code>README.md</code></td>
+<td>Instructor requirements</td>
+</tr>
+<tr>
+<td><code>bench/benchmark.c</code></td>
+<td>Configurable C benchmark</td>
+</tr>
+<tr>
+<td><code>include/atomic_elimination.h</code></td>
+<td>Generation-tagged atomic exchanger declarations</td>
+</tr>
+<tr>
+<td><code>include/container.h</code></td>
+<td>Common container API, dispatch and registration declarations</td>
+</tr>
+<tr>
+<td><code>include/elim_sgl_stack.h</code></td>
+<td>Elimination wrapper for SGL stack declarations</td>
+</tr>
+<tr>
+<td><code>include/elim_treiber_stack.h</code></td>
+<td>Atomic elimination wrapper for Treiber stack declarations</td>
+</tr>
+<tr>
+<td><code>include/elimination.h</code></td>
+<td>Mutex-based exchanger declarations</td>
+</tr>
+<tr>
+<td><code>include/fc_queue.h</code></td>
+<td>Flat-combining FIFO queue declarations</td>
+</tr>
+<tr>
+<td><code>include/fc_stack.h</code></td>
+<td>Flat-combining LIFO stack declarations</td>
+</tr>
+<tr>
+<td><code>include/flat_combining.h</code></td>
+<td>Publication records and combiner infrastructure declarations</td>
+</tr>
+<tr>
+<td><code>include/hazard.h</code></td>
+<td>Hazard-pointer domain and retirement declarations</td>
+</tr>
+<tr>
+<td><code>include/ms_queue.h</code></td>
+<td>Michael–Scott FIFO queue declarations</td>
+</tr>
+<tr>
+<td><code>include/sgl_queue.h</code></td>
+<td>Mutex-protected FIFO queue declarations</td>
+</tr>
+<tr>
+<td><code>include/sgl_stack.h</code></td>
+<td>Mutex-protected LIFO stack declarations</td>
+</tr>
+<tr>
+<td><code>include/treiber_stack.h</code></td>
+<td>CAS-based Treiber stack declarations</td>
+</tr>
+<tr>
+<td><code>results/address_migration_regression.txt</code></td>
+<td>Recorded validation or platform evidence: address migration regression</td>
+</tr>
+<tr>
+<td><code>results/address_migration_sanitizers.txt</code></td>
+<td>Recorded validation or platform evidence: address migration sanitizers</td>
+</tr>
+<tr>
+<td><code>results/benchmark_startup_failures.log</code></td>
+<td>Recorded validation or platform evidence: benchmark startup failures</td>
+</tr>
+<tr>
+<td><code>results/concurrent_tests.txt</code></td>
+<td>Recorded validation or platform evidence: concurrent tests</td>
+</tr>
+<tr>
+<td><code>results/experiment_negative_tests.log</code></td>
+<td>Recorded validation or platform evidence: experiment negative tests</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_pilot/failures.jsonl</code></td>
+<td>Failure records</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_pilot/metadata.json</code></td>
+<td>Configuration and environment provenance</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_pilot/raw.csv</code></td>
+<td>Raw measurement rows</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_pilot/run_summary.json</code></td>
+<td>Completion counts and run-level resource summary</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_pilot/schedule.json</code></td>
+<td>Randomized run schedule</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_pilot/summary.csv</code></td>
+<td>Per-configuration statistical summaries</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_pilot/summary.md</code></td>
+<td>Human-readable experimental summary</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_repeated/failures.jsonl</code></td>
+<td>Failure records</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_repeated/metadata.json</code></td>
+<td>Configuration and environment provenance</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_repeated/raw.csv</code></td>
+<td>Raw measurement rows</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_repeated/run_summary.json</code></td>
+<td>Completion counts and run-level resource summary</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_repeated/schedule.json</code></td>
+<td>Randomized run schedule</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_repeated/summary.csv</code></td>
+<td>Per-configuration statistical summaries</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit18_repeated/summary.md</code></td>
+<td>Human-readable experimental summary</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit19b_pilot/failures.jsonl</code></td>
+<td>Failure records</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit19b_pilot/metadata.json</code></td>
+<td>Configuration and environment provenance</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit19b_pilot/raw.csv</code></td>
+<td>Raw measurement rows</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit19b_pilot/run_summary.json</code></td>
+<td>Completion counts and run-level resource summary</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit19b_pilot/schedule.json</code></td>
+<td>Randomized run schedule</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit19b_pilot/summary.csv</code></td>
+<td>Per-configuration statistical summaries</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit19b_pilot/summary.md</code></td>
+<td>Human-readable experimental summary</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_feasibility_320k/failures.jsonl</code></td>
+<td>Failure records</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_feasibility_320k/metadata.json</code></td>
+<td>Configuration and environment provenance</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_feasibility_320k/raw.csv</code></td>
+<td>Raw measurement rows</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_feasibility_320k/run_summary.json</code></td>
+<td>Completion counts and run-level resource summary</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_feasibility_320k/schedule.json</code></td>
+<td>Randomized run schedule</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_feasibility_320k/summary.csv</code></td>
+<td>Per-configuration statistical summaries</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_feasibility_320k/summary.md</code></td>
+<td>Human-readable experimental summary</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/SHA256SUMS</code></td>
+<td>Dataset integrity manifest</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/failures.jsonl</code></td>
+<td>Failure records</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/cpu_equivalents_25.png</code></td>
+<td>Performance figure: cpu equivalents 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/cpu_equivalents_50.png</code></td>
+<td>Performance figure: cpu equivalents 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/cpu_equivalents_75.png</code></td>
+<td>Performance figure: cpu equivalents 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_baseline_25.png</code></td>
+<td>Performance figure: elimination baseline 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_baseline_50.png</code></td>
+<td>Performance figure: elimination baseline 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_baseline_75.png</code></td>
+<td>Performance figure: elimination baseline 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_success_25.png</code></td>
+<td>Performance figure: elimination success 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_success_50.png</code></td>
+<td>Performance figure: elimination success 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/elimination_success_75.png</code></td>
+<td>Performance figure: elimination success 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/empty_removals_25.png</code></td>
+<td>Performance figure: empty removals 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/empty_removals_50.png</code></td>
+<td>Performance figure: empty removals 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/empty_removals_75.png</code></td>
+<td>Performance figure: empty removals 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_batching_25.png</code></td>
+<td>Performance figure: fc batching 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_batching_50.png</code></td>
+<td>Performance figure: fc batching 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_batching_75.png</code></td>
+<td>Performance figure: fc batching 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_lock_failures_25.png</code></td>
+<td>Performance figure: fc lock failures 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_lock_failures_50.png</code></td>
+<td>Performance figure: fc lock failures 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/fc_lock_failures_75.png</code></td>
+<td>Performance figure: fc lock failures 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/involuntary_switches_25.png</code></td>
+<td>Performance figure: involuntary switches 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/involuntary_switches_50.png</code></td>
+<td>Performance figure: involuntary switches 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/involuntary_switches_75.png</code></td>
+<td>Performance figure: involuntary switches 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/nominal_efficiency_25.png</code></td>
+<td>Performance figure: nominal efficiency 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/nominal_efficiency_50.png</code></td>
+<td>Performance figure: nominal efficiency 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/nominal_efficiency_75.png</code></td>
+<td>Performance figure: nominal efficiency 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/peak_rss_25.png</code></td>
+<td>Performance figure: peak rss 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/peak_rss_50.png</code></td>
+<td>Performance figure: peak rss 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/peak_rss_75.png</code></td>
+<td>Performance figure: peak rss 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/queue_throughput_25.png</code></td>
+<td>Performance figure: queue throughput 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/queue_throughput_50.png</code></td>
+<td>Performance figure: queue throughput 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/queue_throughput_75.png</code></td>
+<td>Performance figure: queue throughput 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/stack_throughput_25.png</code></td>
+<td>Performance figure: stack throughput 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/stack_throughput_50.png</code></td>
+<td>Performance figure: stack throughput 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/stack_throughput_75.png</code></td>
+<td>Performance figure: stack throughput 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/successful_throughput_25.png</code></td>
+<td>Performance figure: successful throughput 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/successful_throughput_50.png</code></td>
+<td>Performance figure: successful throughput 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/successful_throughput_75.png</code></td>
+<td>Performance figure: successful throughput 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/thread_speedup_25.png</code></td>
+<td>Performance figure: thread speedup 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/thread_speedup_50.png</code></td>
+<td>Performance figure: thread speedup 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/thread_speedup_75.png</code></td>
+<td>Performance figure: thread speedup 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/variability_25.png</code></td>
+<td>Performance figure: variability 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/variability_50.png</code></td>
+<td>Performance figure: variability 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/variability_75.png</code></td>
+<td>Performance figure: variability 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/voluntary_switches_25.png</code></td>
+<td>Performance figure: voluntary switches 25</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/voluntary_switches_50.png</code></td>
+<td>Performance figure: voluntary switches 50</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/figures/voluntary_switches_75.png</code></td>
+<td>Performance figure: voluntary switches 75</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/metadata.json</code></td>
+<td>Configuration and environment provenance</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/raw.csv</code></td>
+<td>Raw measurement rows</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/run_summary.json</code></td>
+<td>Completion counts and run-level resource summary</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/schedule.json</code></td>
+<td>Randomized run schedule</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/summary.csv</code></td>
+<td>Per-configuration statistical summaries</td>
+</tr>
+<tr>
+<td><code>results/experiments/commit20_final_1000000_10r_20261205T121101Z/summary.md</code></td>
+<td>Human-readable experimental summary</td>
+</tr>
+<tr>
+<td><code>results/final_optimized_build.log</code></td>
+<td>Recorded validation or platform evidence: final optimized build</td>
+</tr>
+<tr>
+<td><code>results/final_regression.log</code></td>
+<td>Recorded validation or platform evidence: final regression</td>
+</tr>
+<tr>
+<td><code>results/hardened_benchmark_regression.log</code></td>
+<td>Recorded validation or platform evidence: hardened benchmark regression</td>
+</tr>
+<tr>
+<td><code>results/linearizability_tests.txt</code></td>
+<td>Recorded validation or platform evidence: linearizability tests</td>
+</tr>
+<tr>
+<td><code>results/optimized_python_regression.log</code></td>
+<td>Recorded validation or platform evidence: optimized python regression</td>
+</tr>
+<tr>
+<td><code>results/platform_atomic_support.txt</code></td>
+<td>Recorded validation or platform evidence: platform atomic support</td>
+</tr>
+<tr>
+<td><code>results/platform_environment.txt</code></td>
+<td>Recorded validation or platform evidence: platform environment</td>
+</tr>
+<tr>
+<td><code>results/platform_profiling.txt</code></td>
+<td>Recorded validation or platform evidence: platform profiling</td>
+</tr>
+<tr>
+<td><code>results/reclamation_regression.txt</code></td>
+<td>Recorded validation or platform evidence: reclamation regression</td>
+</tr>
+<tr>
+<td><code>results/reclamation_sanitizers.txt</code></td>
+<td>Recorded validation or platform evidence: reclamation sanitizers</td>
+</tr>
+<tr>
+<td><code>results/reclamation_tests.txt</code></td>
+<td>Recorded validation or platform evidence: reclamation tests</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/asan_benchmark.log</code></td>
+<td>Recorded validation or platform evidence: asan benchmark</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/asan_build.log</code></td>
+<td>Recorded validation or platform evidence: asan build</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/asan_regression.log</code></td>
+<td>Recorded validation or platform evidence: asan regression</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/final_asan_benchmark.log</code></td>
+<td>Recorded validation or platform evidence: final asan benchmark</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/final_asan_build.log</code></td>
+<td>Recorded validation or platform evidence: final asan build</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/final_asan_startup.log</code></td>
+<td>Recorded validation or platform evidence: final asan startup</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/final_tsan_benchmark.log</code></td>
+<td>Recorded validation or platform evidence: final tsan benchmark</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/final_tsan_build.log</code></td>
+<td>Recorded validation or platform evidence: final tsan build</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/final_tsan_startup.log</code></td>
+<td>Recorded validation or platform evidence: final tsan startup</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/tsan_benchmark.log</code></td>
+<td>Recorded validation or platform evidence: tsan benchmark</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/tsan_build.log</code></td>
+<td>Recorded validation or platform evidence: tsan build</td>
+</tr>
+<tr>
+<td><code>results/sanitizers/tsan_regression.log</code></td>
+<td>Recorded validation or platform evidence: tsan regression</td>
+</tr>
+<tr>
+<td><code>results/sequential_tests.txt</code></td>
+<td>Recorded validation or platform evidence: sequential tests</td>
+</tr>
+<tr>
+<td><code>scripts/analyze_results.py</code></td>
+<td>Statistical analysis and summary generation</td>
+</tr>
+<tr>
+<td><code>scripts/experiment_common.py</code></td>
+<td>Shared CSV schema and validation</td>
+</tr>
+<tr>
+<td><code>scripts/plot_results.py</code></td>
+<td>Performance figure generation</td>
+</tr>
+<tr>
+<td><code>scripts/run_experiments.py</code></td>
+<td>Randomized experiment orchestration and metadata</td>
+</tr>
+<tr>
+<td><code>scripts/test_benchmark.sh</code></td>
+<td>Benchmark integration checks</td>
+</tr>
+<tr>
+<td><code>scripts/test_benchmark_startup.sh</code></td>
+<td>Startup failure-injection checks</td>
+</tr>
+<tr>
+<td><code>scripts/test_experiments.py</code></td>
+<td>Negative analyzer tests</td>
+</tr>
+<tr>
+<td><code>src/atomic_elimination.c</code></td>
+<td>Generation-tagged atomic exchanger</td>
+</tr>
+<tr>
+<td><code>src/container.c</code></td>
+<td>Common container API, dispatch and registration</td>
+</tr>
+<tr>
+<td><code>src/elim_sgl_stack.c</code></td>
+<td>Elimination wrapper for SGL stack</td>
+</tr>
+<tr>
+<td><code>src/elim_treiber_stack.c</code></td>
+<td>Atomic elimination wrapper for Treiber stack</td>
+</tr>
+<tr>
+<td><code>src/elimination.c</code></td>
+<td>Mutex-based exchanger</td>
+</tr>
+<tr>
+<td><code>src/fc_queue.c</code></td>
+<td>Flat-combining FIFO queue</td>
+</tr>
+<tr>
+<td><code>src/fc_stack.c</code></td>
+<td>Flat-combining LIFO stack</td>
+</tr>
+<tr>
+<td><code>src/flat_combining.c</code></td>
+<td>Publication records and combiner infrastructure</td>
+</tr>
+<tr>
+<td><code>src/hazard.c</code></td>
+<td>Hazard-pointer domain and retirement</td>
+</tr>
+<tr>
+<td><code>src/main.c</code></td>
+<td>Container listing and CLI help</td>
+</tr>
+<tr>
+<td><code>src/ms_queue.c</code></td>
+<td>Michael–Scott FIFO queue</td>
+</tr>
+<tr>
+<td><code>src/sgl_queue.c</code></td>
+<td>Mutex-protected FIFO queue</td>
+</tr>
+<tr>
+<td><code>src/sgl_stack.c</code></td>
+<td>Mutex-protected LIFO stack</td>
+</tr>
+<tr>
+<td><code>src/treiber_stack.c</code></td>
+<td>CAS-based Treiber stack</td>
+</tr>
+<tr>
+<td><code>tests/allocation_tracker.c</code></td>
+<td>Test-only allocation accounting and failure injection</td>
+</tr>
+<tr>
+<td><code>tests/allocation_tracker.h</code></td>
+<td>Test-only allocation accounting and failure injection declarations</td>
+</tr>
+<tr>
+<td><code>tests/benchmark_failure_injection.c</code></td>
+<td>Test-only pthread failure wrappers</td>
+</tr>
+<tr>
+<td><code>tests/test_atomic_elimination.c</code></td>
+<td>Correctness tests for Generation-tagged atomic exchanger</td>
+</tr>
+<tr>
+<td><code>tests/test_concurrent.c</code></td>
+<td>Unified concurrent exact-once stress tests</td>
+</tr>
+<tr>
+<td><code>tests/test_elim_sgl_stack.c</code></td>
+<td>Correctness tests for Elimination wrapper for SGL stack</td>
+</tr>
+<tr>
+<td><code>tests/test_elim_treiber_stack.c</code></td>
+<td>Correctness tests for Atomic elimination wrapper for Treiber stack</td>
+</tr>
+<tr>
+<td><code>tests/test_elimination.c</code></td>
+<td>Correctness tests for Mutex-based exchanger</td>
+</tr>
+<tr>
+<td><code>tests/test_fc_queue.c</code></td>
+<td>Correctness tests for Flat-combining FIFO queue</td>
+</tr>
+<tr>
+<td><code>tests/test_fc_stack.c</code></td>
+<td>Correctness tests for Flat-combining LIFO stack</td>
+</tr>
+<tr>
+<td><code>tests/test_flat_combining.c</code></td>
+<td>Correctness tests for Publication records and combiner infrastructure</td>
+</tr>
+<tr>
+<td><code>tests/test_hazard.c</code></td>
+<td>Correctness tests for Hazard-pointer domain and retirement</td>
+</tr>
+<tr>
+<td><code>tests/test_linearizability.c</code></td>
+<td>Bounded history checker and tests</td>
+</tr>
+<tr>
+<td><code>tests/test_ms_queue.c</code></td>
+<td>Correctness tests for Michael–Scott FIFO queue</td>
+</tr>
+<tr>
+<td><code>tests/test_reclamation.c</code></td>
+<td>Allocation and reclamation validation</td>
+</tr>
+<tr>
+<td><code>tests/test_sequential.c</code></td>
+<td>Reference-model sequential tests</td>
+</tr>
+<tr>
+<td><code>tests/test_sgl_queue.c</code></td>
+<td>Correctness tests for Mutex-protected FIFO queue</td>
+</tr>
+<tr>
+<td><code>tests/test_sgl_stack.c</code></td>
+<td>Correctness tests for Mutex-protected LIFO stack</td>
+</tr>
+<tr>
+<td><code>tests/test_statistics.c</code></td>
+<td>Integrated statistics validation</td>
+</tr>
+<tr>
+<td><code>tests/test_treiber_stack.c</code></td>
+<td>Correctness tests for CAS-based Treiber stack</td>
+</tr>
+<tr>
+<td><code>WRITEUP.md</code></td>
+<td>Final report and reproduction instructions</td>
+</tr>
+</tbody>
+</table>
+<h2>11. Conclusion</h2>
+<p>The implementation covers the required four containers and all three additional categories. Extensive empirical tests and repeated experiments support the implementation and characterize its performance under the measured environment. The main finding is that synchronization design matters, but the constrained execution environment prevents unrestricted multicore scalability conclusions.</p></main></body></html>

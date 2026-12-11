@@ -102,7 +102,7 @@ try{
  for(const x of [-1.1,1.1])for(const z of [-.91,.92]){cyl(wearable,.05,.015,M.metal,x,.79,z);box(wearable,.055,.004,.009,M.black,x,.801,z);}
  words(wearable,['DEEP SLEEP'],.85,.16,.67,.8,-.52);
  words(wearable,['TEAM 8 / R8.3'],.81,.12,.68,.8,-.27);
- words(wearable,['CUSTOM PCB / POWER / VERIFICATION'],2.05,.15,0,.78,.28);
+ words(wearable,['CUSTOM PCB / POWER FIRMWARE / VALIDATION'],2.05,.15,0,.78,.28);
  const projectMotion={atomic:{start:-10000,action:'push'},deepsleep:{start:-10000}};
  const stackHomes=stackBlocks.map(o=>o.position.clone()),queueHomes=queueBlocks.map(o=>o.position.clone());
  function playProject(id,action){if(projectMotion[id]){projectMotion[id].start=performance.now();projectMotion[id].action=action||'push';}}
